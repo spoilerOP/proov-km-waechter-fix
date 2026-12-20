@@ -1,24 +1,53 @@
-# analyze.py
-# Make KM-Waechter smarter. The 80% rule only warns you once a car is nearly worn. Here you find
-# which cars are most likely to break down SOON, from their history, and rank them by risk, so the
-# fleet team fixes the risky ones first.
-#
-# fleet_history.csv has one row per car (120 of them) and a "broke_down" column (1 = it later
-# broke down).
-#
-# TODO(you), with IBM Bob and pandas:
-#   1. Load fleet_history.csv.
-#   2. Find which columns actually separate the cars that broke down from those that did not.
-#      Do not assume. Compare the two groups column by column and let the numbers answer.
-#      (Total mileage and age look like the obvious answers. Check whether they really are.)
-#   3. Build a simple risk score from 0 to 100 for each car, from the columns that DO separate.
-#      No heavy machine learning needed.
-#   4. Print the cars ranked by risk, highest first.
-#   5. Write a two-line summary at the top of this file: which factors matter most, and why.
+"""Rank cars by breakdown risk using their observed history.
+
+Distance since last service, daily driving and load factor separate the outcome groups.
+Total odometer mileage and age have nearly equal group means, so they are excluded.
+"""
+
+from pathlib import Path
 
 import pandas as pd
 
-df = pd.read_csv("fleet_history.csv")
-print(df.head())
+HISTORY_FILE = Path(__file__).with_name("fleet_history.csv")
+FEATURES = ["odometer_km", "age_years", "km_since_service", "avg_daily_km", "load_factor"]
+RISK_FACTORS = ["km_since_service", "avg_daily_km", "load_factor"]
 
-# your analysis here
+
+def compare_groups(history: pd.DataFrame) -> pd.DataFrame:
+    """Compare predictor means and gaps relative to their overall spread."""
+    means = history.groupby("broke_down")[FEATURES].mean().T
+    means.columns = ["kept_going", "broke_down"]
+    means["gap"] = means["broke_down"] - means["kept_going"]
+    means["standardized_gap"] = means["gap"] / history[FEATURES].std().replace(0, float("nan"))
+    return means
+
+
+def rank_cars(history: pd.DataFrame, comparison: pd.DataFrame) -> pd.DataFrame:
+    """Calculate a relative 0–100 risk index, not a breakdown probability."""
+    values = history[RISK_FACTORS]
+    ranges = (values.max() - values.min()).replace(0, 1)
+    scaled = (values - values.min()) / ranges
+    gaps = comparison.loc[RISK_FACTORS, "standardized_gap"].abs()
+    weights = gaps / gaps.sum()
+    ranked = history[["car_id", *RISK_FACTORS]].copy()
+    ranked["risk_score"] = scaled.mul(weights).sum(axis=1).mul(100).clip(0, 100)
+    return ranked.sort_values(["risk_score", "car_id"], ascending=[False, True])
+
+
+def main() -> None:
+    """Show the data comparison, highest-risk cars and complete ranking."""
+    history = pd.read_csv(HISTORY_FILE)
+    comparison = compare_groups(history)
+    print(f"Cars: {len(history)}; breakdowns: {int(history['broke_down'].sum())}")
+    print("\nGroup comparison (car_id is an identifier; broke_down is the outcome):")
+    print(comparison.round(3).to_string())
+    print("\nSelected factors: distance since service, daily kilometres, load factor.")
+    ranked = rank_cars(history, comparison)
+    print("\nTop 10 cars by relative risk (0–100, not a probability):")
+    print(ranked.head(10).to_string(index=False, float_format=lambda value: f"{value:.2f}"))
+    print("\nRemaining cars, highest risk first:")
+    print(ranked.iloc[10:].to_string(index=False, float_format=lambda value: f"{value:.2f}"))
+
+
+if __name__ == "__main__":
+    main()
